@@ -1,76 +1,56 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Guía para Claude Code (claude.ai/code) al trabajar en este repositorio.
 
-## Overview
+## Qué es
 
-AWS Lambda repo hosting EventBridge-triggered functions for the `chapa-tu-venta` platform, using Serverless Framework v4, TypeScript, and Node.js 24. Each Lambda lives in its own `src/<name>/` directory. This repo is scoped to event-driven (EventBridge rule) Lambdas — HTTP and Cognito triggers live in sibling repos under `lambdas/`.
+Los consumidores de EventBridge que llenan las tablas de lectura de la tienda pública, sacados de `lambda-users-products-v1`. Una Lambda por regla:
 
-## Commands
+| Función (`src/`) | Regla y source | Eventos | Escribe en |
+| --- | --- | --- | --- |
+| `event-rule-products` | `ctv-rule-products-<env>`, `ctv.products` | `product.created`, `product.updated`, `product.deleted` | `products-read`; recalcula `productCount` en `categories-read` |
+| `event-rule-collections` | `ctv-rule-collections-<env>`, `ctv.collections` | `collection.created`, `collection.updated`, `collection.deleted` | `collections-read` |
+| `event-rule-categories` | `ctv-rule-categories-<env>`, `ctv.categories` | `category.created`, `category.updated`, `category.deleted` | `categories-read`; al renombrar, también la copia dentro de `products-read` |
+| `event-rule-tenants` | `ctv-rule-tenants-<env>`, `ctv.tenants` | `tenant.created`, `tenant.updated`, `tenant.deleted` | `tenants-read` (clave `domain`) |
 
-```bash
-# Install dependencies
-npm install
+- **Publican**: los `stream-*` de `lambda-products-v1`, `lambda-collections-v1`, `lambda-categories-v1` y `lambda-tenants-v1`. Los tipos de cada evento están en `src/models/` de esos repos y, copiados, en `event-bridge.types.ts` de cada función.
+- **Lee**: solo `lambda-users-products-v1` (`get-dynamodb-*`), en las APIs públicas que usa customer-web.
+- **Qué va aquí**: consumidores que escriben tablas `-read`. `event-product-deleted` también la dispara una regla, pero modifica `collections-write`, así que vive en `lambda-collections-v1`, dueño de esa tabla.
 
-# Local development (serverless-offline)
-npm run dev   # http://localhost:3000
+## Estructura
 
-# Type check
-npm run typecheck
-
-# Lint / format
-npm run lint
-npm run lint:fix
-npm run format
-npm run format:check
-
-# Tests
-npm test
-npm run test:watch
-
-# Build for Terraform deploy (outputs to .build/<name>/)
-npm run build
-
-# Package each .build/<name>/ into <name>.zip for Terraform upload
-npm run package
-
-# Deploy via Serverless Framework (not the primary deploy path)
-serverless deploy --stage dev   # or staging / prod
+```
+src/
+├── common/category-counts.ts   conteo de productos activos por categoría (products y categories)
+└── event-rule-<entidad>/       1 carpeta = 1 Lambda
+    ├── index.ts                exporta el handler (eventBridge<Entidad>)
+    ├── event-bridge.controller.ts   reparte por detail-type
+    ├── event-bridge.types.ts   contrato de los eventos
+    ├── services/               un archivo por evento
+    └── repositories/           DynamoDB
 ```
 
-## Architecture
+Es la estructura que tenían en `lambda-users-products-v1`: se mudaron sin cambiar código ni nombres. Falta pasarlos a `../LAMBDA-ARCHITECTURE.md` (`functions/`, `data/`, `models/`, `shared/`).
 
-| Function | Trigger | Purpose |
-|----------|---------|---------|
-| `event-rule-products` | EventBridge rule (`product.created`, `product.image.added`) | Persists new products and merges uploaded product images into DynamoDB |
+## Diseño
 
-Each function follows the same pattern:
-- `src/<name>/<name>.controller.ts` — Lambda handler entry; receives the AWS event type and dispatches to a service based on `detail-type`
-- `src/<name>/index.ts` — re-exports the handler; this is what `config/functions.yml` and `esbuild.config.js` reference
-- `src/<name>/services/` — business logic per event type
-- `src/<name>/repositories/` — DynamoDB data access
+- **Formato de las tablas**: `test/contract/read-items.ts` tiene el ítem exacto de cada una y es **idéntico** en `lambda-users-products-v1`: aquí se prueba que se guarda eso y allá qué responde la API pública con eso. `get-dynamodb-products` y `get-dynamodb-collections` devuelven el ítem tal como está guardado, y el consumidor guarda el `detail` completo: un campo nuevo en el evento llega hasta la API pública. Al cambiar un formato se actualiza el archivo en los dos repos y se despliega primero este.
+- **Orden**: EventBridge no lo garantiza y puede repetir eventos. products y collections guardan la versión en `sourceUpdatedAt` y tenants usa `updatedAt`: solo se escribe si el evento no es más viejo que lo guardado; si lo es, se descarta con un log, sin error.
+- **Borrados**: products, collections y tenants dejan la fila con `deletedAt` para que un evento atrasado no la reviva; los lectores la ignoran. **categories no tiene versión ni marca**: `category.deleted` borra la fila y `category.created` la reemplaza.
+- **`productCount`**: se recalcula completo por tienda en cada evento de products y en `category.created`, en vez de sumar o restar, para que quede bien aunque los eventos se repitan o lleguen en desorden.
+- **Errores**: se relanzan y Lambda reintenta la invocación. No hay cola de fallidos: agotados los reintentos, el evento se pierde y queda solo el log.
+- **Heredado de Nest**: `product.image.added`, `collection.products.added`, `collection.products.removed`, `collectionIds` y los eventos sin versión. Ya nadie los publica.
 
-Other key files:
-- **`config/functions.yml`** — all Lambda function declarations (handler path + HTTP event for local dev); imported by `serverless.yml`
-- **`config/dev.yml`** — environment variables for local dev (`STAGE`, `REGION`, `DYNAMODB_TABLE_PRODUCTS`); injected via `provider.environment`
-- **`esbuild.config.js`** — auto-discovers entry points by reading `src/` subdirectories; outputs minified bundles to `.build/<name>/index.js`
-- **`serverless.yml`** — provider config; service `event-rule-lambdas`, runtime `nodejs24.x`; esbuild bundles TypeScript with `@aws-sdk/*` excluded
+## Comandos
 
-## Terraform infrastructure
+`npm run typecheck`, `npm run lint`, `npm test`, `npm run build` (a `.build/<función>/`) y `npm run package` (`<función>.zip`). No hay `serverless offline`: los consumidores se prueban con tests o en dev, cambiando algo desde la app.
 
-The `terraform/` directory manages the AWS resources. The primary deploy path for production is Terraform (not `serverless deploy`):
+## Infraestructura
 
-- **`terraform/main.tf`** — root module; instantiates the `event-rule-products` child module
-- **`terraform/locals.tf`** — resolves stage/project locals and common resource tags
-- **`terraform/event-rule-products/`** — defines the Lambda function resource, the IAM permission for EventBridge to invoke it, and the `aws_cloudwatch_event_target` wiring it to the shared `ctv-rule-products-<stage>` rule
-
-Lambda role ARN and the EventBridge rule ARN are read from SSM (`data.aws_ssm_parameter`), and the EventBridge bus/rule themselves are managed outside this repo (shared platform infra).
-
-## Key conventions
-
-- All source files go under `src/`
-- Tests live under `test/` and must match `**/*.test.ts`
-- Prefix unused Lambda parameters with `_` (e.g. `_event`) to satisfy TypeScript strict mode
-- Adding a new Lambda: create `src/<name>/index.ts` + handler file, add an entry to `config/functions.yml`, and add a new Terraform child module under `terraform/<name>/`
-- Stage is set via `--stage` flag (Serverless) or `var.environment` (Terraform); defaults to `dev`
-- Terraform state lives in S3 at key `lambdas/event-rule/<stage>/terraform.tfstate` (bucket `ctv-terraform-state-<stage>`) — do not reuse this key for other lambda repos
+- **Una carpeta por Lambda** en `terraform/<función>/`, con el módulo compartido `sass-ecommerce/ctv-infraestructura-aws/modules/lambda` (en CI el workflow reescribe el `source` a la rama del ambiente). Cada una crea su función, su log group, el permiso para la regla y el target. Las reglas, el bus y las tablas son de `ctv-infraestructura-aws`; los ARN de las reglas llegan por SSM (`/<env>/ctv/eventbridge/rule-<entidad>-arn`).
+- Nombres: `ctv-lambda-event-rule-<entidad>-<env>-01`. Cambiarlos recrearía las Lambdas.
+- **Rol IAM compartido** `ctv-lambda-role-<env>`; sus permisos se definen en `ctv-infraestructura-aws/infra/main.tf`.
+- **Adoptado con `import`** (`terraform/imports.tf`): los creó `lambda-users-products-v1`, que los suelta con `removed { destroy = false }`. `adopted_target_ids` lista los que ya existían en cada ambiente (los 4 en dev, solo products en prod); los demás se crean.
+- State: `ctv-terraform-state-<env>`, key `lambdas/event-rule/<env>/terraform.tfstate`. `develop` → dev, `staging` → staging, `main` → prod. Un PR solo corre el plan; el push a la rama aplica.
+- **Orden en prod**: `ctv-infraestructura-aws` (reglas, tablas `-read` y SSM), después `lambda-users-products-v1` (suelta products) y al final este repo.
+- **El plan de adopción debe mostrar 0 destruidos.** Si quiere reemplazar una Lambda o un target, no se aplica.
