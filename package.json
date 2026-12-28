@@ -1,15 +1,15 @@
 {
   "name": "lambda-event-rule-v1",
   "version": "1.0.0",
+  "private": true,
   "scripts": {
     "build": "node esbuild.config.js",
     "package": "for dir in .build/*/; do name=$(basename \"$dir\"); zip -j \"${name}.zip\" \"${dir}index.js\" \"${dir}index.js.map\"; done",
-    "dev": "serverless offline start",
-    "typecheck": "tsc --noEmit",
-    "lint": "eslint src",
-    "lint:fix": "eslint src --fix",
-    "format": "prettier --write \"src/**/*.ts\"",
-    "format:check": "prettier --check \"src/**/*.ts\"",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
+    "lint": "eslint src test",
+    "lint:fix": "eslint src test --fix",
+    "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
+    "format:check": "prettier --check \"src/**/*.ts\" \"test/**/*.ts\"",
     "test": "jest",
     "test:watch": "jest --watch"
   },
@@ -24,7 +24,6 @@
     "eslint-config-prettier": "^9.0.0",
     "jest": "^30.2.0",
     "prettier": "^3.0.0",
-    "serverless-offline": "^14.5.0",
     "ts-jest": "^29.4.6",
     "typescript": "^5.0.0",
     "typescript-eslint": "^8.0.0"
