@@ -34,7 +34,8 @@ permissions:
   pull-requests: write
 
 env:
-  TF_VERSION: '1.10.0'
+  # 1.10.0 rechaza los import con for_each de terraform/imports.tf (hashicorp/terraform#36119).
+  TF_VERSION: '1.10.5'
   TF_VAR_aws_region: 'us-east-1'
   WORKING_DIR: './terraform'
   NODE_VERSION: '24'
