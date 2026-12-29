@@ -14,7 +14,7 @@ Los consumidores de EventBridge que llenan las tablas de lectura de la tienda p�
 | `event-rule-tenants` | `ctv-rule-tenants-<env>`, `ctv.tenants` | `tenant.created`, `tenant.updated`, `tenant.deleted` | `tenants-read` (clave `domain`) |
 
 - **Publican**: los `stream-*` de `lambda-products-v1`, `lambda-collections-v1`, `lambda-categories-v1` y `lambda-tenants-v1`. Los tipos de cada evento están en `src/models/` de esos repos y, copiados, en `event-bridge.types.ts` de cada función.
-- **Lee**: solo `lambda-users-products-v1` (`get-dynamodb-*`), en las APIs públicas que usa customer-web.
+- **Leen**: las funciones de la tienda (`list-store-*`, `get-store-*`) de `lambda-products-v1`, `lambda-collections-v1`, `lambda-categories-v1` y `lambda-tenants-v1`, en las rutas `/store` de `ctv-infrastructure-api-01`.
 - **Qué va aquí**: consumidores que escriben tablas `-read`. `event-product-deleted` también la dispara una regla, pero modifica `collections-write`, así que vive en `lambda-collections-v1`, dueño de esa tabla.
 
 ## Estructura
@@ -34,7 +34,7 @@ Es la estructura que tenían en `lambda-users-products-v1`: se mudaron sin cambi
 
 ## Diseño
 
-- **Formato de las tablas**: `test/contract/read-items.ts` tiene el ítem exacto de cada una y es **idéntico** en `lambda-users-products-v1`: aquí se prueba que se guarda eso y allá qué responde la API pública con eso. `get-dynamodb-products` y `get-dynamodb-collections` devuelven el ítem tal como está guardado, y el consumidor guarda el `detail` completo: un campo nuevo en el evento llega hasta la API pública. Al cambiar un formato se actualiza el archivo en los dos repos y se despliega primero este.
+- **Formato de las tablas**: `test/contract/read-items.ts` tiene el ítem exacto de cada una. El repo que lee cada tabla lo repite en `test/data/store-<entidad>.reader.test.ts` y responde solo una lista cerrada de campos: un campo nuevo del evento queda guardado, pero no sale a la tienda hasta agregarlo allá. Al cambiar un formato se actualizan los dos repos y se despliega primero este.
 - **Orden**: EventBridge no lo garantiza y puede repetir eventos. products y collections guardan la versión en `sourceUpdatedAt` y tenants usa `updatedAt`: solo se escribe si el evento no es más viejo que lo guardado; si lo es, se descarta con un log, sin error.
 - **Borrados**: products, collections y tenants dejan la fila con `deletedAt` para que un evento atrasado no la reviva; los lectores la ignoran. **categories no tiene versión ni marca**: `category.deleted` borra la fila y `category.created` la reemplaza.
 - **`productCount`**: se recalcula completo por tienda en cada evento de products y en `category.created`, en vez de sumar o restar, para que quede bien aunque los eventos se repitan o lleguen en desorden.
